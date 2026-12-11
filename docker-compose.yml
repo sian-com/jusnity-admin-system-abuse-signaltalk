@@ -1,4 +1,4 @@
-name: jusnity-lab-d130-main
+name: jusnity-lab-d130-solution
 
 services:
   db:
@@ -9,6 +9,8 @@ services:
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_portal"]
       interval: 2s
@@ -22,6 +24,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # ホスト側にはポートを公開しない（gateway からのみ到達）
+    expose:
+      - "8000"
+    networks:
+      - frontend
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -29,6 +37,15 @@ services:
       - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - api
-    # 公開入口（会員向け）。管理システム /admin/ も同じ入口からそのまま届いてしまう
     ports:
+      # 公開入口（会員向け）：/admin 以下は届かない
       - "127.0.0.1:${LAB_PORT:-23240}:8080"
+      # 管理専用入口：管理システムだけを提供する（実運用では VPN・送信元制限・端末証明書などで絞る入口に当たる）
+      - "127.0.0.1:${LAB_ADMIN_PORT:-23241}:8081"
+    networks:
+      - frontend
+
+networks:
+  frontend:
+  backend:
+    internal: true
