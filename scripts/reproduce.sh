@@ -25,18 +25,37 @@ psql_q() {
   docker compose exec -T db psql -U postgres -d lab_portal -t -A -v ON_ERROR_STOP=1 -c "$1"
 }
 
-echo "=== [0] Waiting for ${SERVICE_ID} on ${BASE_URL}/ready ==="
+echo "=== [0] Waiting for ${SERVICE_ID} (vulnerable-main) on ${BASE_URL}/ready ==="
 ready_ok=0
 for _ in $(seq 1 40); do
   resp="$(curl -fsS -m 2 "${BASE_URL}/ready" 2>/dev/null || true)"
-  if printf '%s' "$resp" | python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("service")=="jusnity-member-admin-lab" else 1)' 2>/dev/null; then
-    ready_ok=1
-    break
+  if [[ -n "$resp" ]]; then
+    rc=0
+    printf '%s' "$resp" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if not isinstance(d, dict) or d.get("service") != "jusnity-member-admin-lab":
+    sys.exit(1)
+if d.get("variant") != "vulnerable-main":
+    v = d.get("variant")
+    sys.stderr.write(f"ERROR: expected variant=vulnerable-main on /ready, got {v!r}\n")
+    sys.exit(2)
+sys.exit(0 if d.get("members_seeded") == 6 else 1)
+' || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      ready_ok=1
+      break
+    elif [[ "$rc" -eq 2 ]]; then
+      exit 1
+    fi
   fi
   sleep 1
 done
 if [[ "$ready_ok" -ne 1 ]]; then
-  echo "ERROR: ${SERVICE_ID} did not become ready on ${BASE_URL} (another service on this port?)" >&2
+  echo "ERROR: ${SERVICE_ID} (vulnerable-main) did not become ready on ${BASE_URL} (another service on this port?)" >&2
   exit 1
 fi
 
