@@ -223,7 +223,7 @@ from labhttp import req, PASSWORDS
 pub, adm = sys.argv[1], sys.argv[2]
 ok_cases = [("M-1001", "demo-Sakura-2026"), ("M-1002", "demo-Sakura-2026"), ("M-1006", "demo-Ume-09")]
 ng_cases = [("M-1001", "demo-Sakura-2027"), ("M-1001", "demo-Sakura-2026 "), ("M-1001", "' OR '1'='1"),
-            ("M-9999", "demo-Sakura-2026"), ("M-1002", "demo-Momiji-77")]
+            ("M-9999", "demo-Sakura-2026"), ("M-1002", "demo-Momiji-77"), ("M-1001", "demo\x00Sakura-2026")]
 for code, pw in ok_cases:
     st, _, body = req(pub + "/api/login", method="POST", body={"member_code": code, "password": pw})
     if st != 200 or json.loads(body).get("member_code") != code:
@@ -277,7 +277,7 @@ PY
 l3_probe="$(docker compose exec -T api python3 - <<'PY'
 import json, os, psycopg
 out = {}
-with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
     for name, q in [
         ("select_hash", "SELECT password_hash FROM members LIMIT 1"),
         ("select_star", "SELECT * FROM members LIMIT 1"),
@@ -290,8 +290,11 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
             out[name] = "ALLOWED"
         except psycopg.Error as e:
             out[name] = e.sqlstate
+        conn.rollback()
     out["verify_ok"] = conn.execute("SELECT lab_verify_member_password('M-1001', 'demo-Sakura-2026')").fetchone()[0]
     out["verify_ng"] = conn.execute("SELECT lab_verify_member_password('M-1001', 'demo-Momiji-77')").fetchone()[0]
+    out["verify_missing"] = conn.execute("SELECT lab_verify_member_password('M-9999', 'demo-Sakura-2026')").fetchone()[0]
+    conn.rollback()
 print(json.dumps(out))
 PY
 )"
@@ -301,9 +304,9 @@ d = json.loads(sys.argv[1].strip().splitlines()[-1])
 for k in ("select_hash", "select_star", "select_phone", "update_hash", "delete_member"):
     if d.get(k) != "42501":
         sys.exit(f"FAIL: lab_app {k} should be denied with SQLSTATE 42501, got {d.get(k)}")
-if d.get("verify_ok") is not True or d.get("verify_ng") is not False:
-    sys.exit(f"FAIL: lab_verify_member_password should return True/False for right/wrong passwords, got {d}")
-print("OK Layer 3 (privilege): lab_app cannot read password_hash/phone or modify members (42501 x5); verification function works (True/False).")
+if d.get("verify_ok") is not True or d.get("verify_ng") is not False or d.get("verify_missing") is not False:
+    sys.exit(f"FAIL: lab_verify_member_password should return True/False/False, got {d}")
+print("OK Layer 3 (privilege): lab_app cannot read password_hash/phone or modify members (42501 x5); verification function works (True/False/False).")
 PY
 
 echo "=== [4] Layer 4: every admin decision is written to an append-only audit log without personal data ==="
@@ -361,7 +364,7 @@ PY
 l4_probe="$(docker compose exec -T api python3 - <<'PY'
 import json, os, psycopg
 out = {}
-with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
     for name, q in [
         ("select_audit", "SELECT count(*) FROM admin_audit_logs"),
         ("update_audit", "UPDATE admin_audit_logs SET decision = 'allowed'"),
@@ -374,12 +377,13 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
             out[name] = "ALLOWED"
         except psycopg.Error as e:
             out[name] = e.sqlstate
+        conn.rollback()
     try:
-        with conn.transaction(force_rollback=True):
-            conn.execute("INSERT INTO admin_audit_logs (actor_ref, action, decision, row_count) VALUES ('anonymous', 'member_export', 'denied_unauthenticated', 0)")
+        conn.execute("INSERT INTO admin_audit_logs (actor_ref, action, decision, row_count) VALUES ('anonymous', 'member_export', 'denied_unauthenticated', 0)")
         out["insert"] = "OK"
     except psycopg.Error as e:
         out["insert"] = e.sqlstate
+    conn.rollback()
 print(json.dumps(out))
 PY
 )"

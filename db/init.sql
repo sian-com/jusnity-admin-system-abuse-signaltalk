@@ -50,19 +50,28 @@ INSERT INTO staff_accounts (login_name, role, token_sha256) VALUES
     ('auditor_demo01',     'auditor',      encode(digest('tok_staff_auditor_demo', 'sha256'), 'hex')),
     ('dataofficer_demo01', 'data_officer', encode(digest('tok_staff_dataofficer_demo', 'sha256'), 'hex'));
 
--- 層3：パスワードの照合は DB 内の関数だけで行う。アプリ接続ロールはハッシュ列そのものを読めない
+-- 層3：パスワードの照合は DB 内の関数だけで行う。アプリ接続ロールはハッシュ列そのものを読めない。
+-- 存在しない会員コードでも同等のコスト（bcrypt cost 10）のダミー照合を実行し、応答時間差を抑える。
 CREATE FUNCTION lab_verify_member_password(p_member_code TEXT, p_password TEXT)
 RETURNS BOOLEAN
-LANGUAGE sql
+LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
-    SELECT coalesce(
-        (SELECT m.password_hash = public.crypt(p_password, m.password_hash)
-           FROM public.members m
-          WHERE m.member_code = p_member_code),
-        false)
+DECLARE
+    v_hash TEXT;
+    v_dummy CONSTANT TEXT := '$2a$10$N9qo8uLOickgx2ZMRZoMy.IjZAgcfl7p92ldGxad68LJZdL17lhWy';
+BEGIN
+    SELECT m.password_hash INTO v_hash
+      FROM public.members m
+     WHERE m.member_code = p_member_code;
+    IF v_hash IS NULL THEN
+        PERFORM public.crypt(p_password, v_dummy);
+        RETURN false;
+    END IF;
+    RETURN v_hash = public.crypt(p_password, v_hash);
+END;
 $$;
 
 -- 最小権限（層3・層4）

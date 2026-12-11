@@ -67,12 +67,21 @@ class LoginIn(BaseModel):
 
 @app.post("/api/login")
 def member_login(body: LoginIn):
+    # NUL バイトによる DB エラー（500）や pgcrypto bcrypt の 72 バイト超切り捨てを防ぐ
+    if "\x00" in body.member_code or "\x00" in body.password or len(body.password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=401, detail="invalid credentials")
     with db() as conn:
-        # 層3：照合は DB 内の SECURITY DEFINER 関数（bcrypt）で行い、アプリはハッシュを読まない
+        # 層3：照合は DB 内の SECURITY DEFINER 関数（bcrypt）で行い、アプリはハッシュを読まない。
+        # 存在しない会員コードでも関数内でダミー bcrypt 比較を行い、応答時間差による列挙を抑える。
+        verified = conn.execute(
+            "SELECT lab_verify_member_password(%s, %s) AS ok",
+            (body.member_code, body.password),
+        ).fetchone()["ok"]
+        if not verified:
+            raise HTTPException(status_code=401, detail="invalid credentials")
         row = conn.execute(
-            "SELECT member_code, display_name FROM members "
-            "WHERE member_code = %s AND lab_verify_member_password(%s, %s)",
-            (body.member_code, body.member_code, body.password),
+            "SELECT member_code, display_name FROM members WHERE member_code = %s",
+            (body.member_code,),
         ).fetchone()
     if not row:
         raise HTTPException(status_code=401, detail="invalid credentials")
